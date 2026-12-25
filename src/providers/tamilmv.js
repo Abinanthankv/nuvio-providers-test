@@ -1,6 +1,6 @@
 /**
  * tamilmv - Built from src/tamilmv/
- * Generated: 2026-07-11T11:58:23.136Z
+ * Generated: 2026-12-25T10:08:48.762Z
  */
 var __defProp = Object.defineProperty;
 var __getOwnPropSymbols = Object.getOwnPropertySymbols;
@@ -119,29 +119,136 @@ var SKIP_HOST_PATTERNS = [
   /vikingfile/i,
   /gdflix\.(dev|app)/i
 ];
+var cachedDomain = null;
+var cachedDomainTime = 0;
+var DOMAIN_CACHE_TTL = 15 * 60 * 1e3;
 function fetchWithTimeout(_0) {
   return __async(this, arguments, function* (url, options = {}, timeout = 1e4) {
-    return Promise.race([
-      fetch(url, __spreadValues({}, options)),
-      new Promise(
-        (_, reject) => setTimeout(() => reject(new Error(`Timeout after ${timeout}ms`)), timeout)
-      )
-    ]);
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
+    try {
+      return yield Promise.race([
+        fetch(url, __spreadValues(__spreadValues({}, options), controller ? { signal: controller.signal } : {})),
+        new Promise(
+          (_, reject) => setTimeout(() => reject(new Error(`Timeout after ${timeout}ms`)), timeout)
+        )
+      ]);
+    } finally {
+      if (timer)
+        clearTimeout(timer);
+    }
+  });
+}
+function extractTamilmvDomains(text) {
+  if (!text)
+    return [];
+  const matches = text.match(/https?:\/\/(?:www\.)?1tamilmv\.[a-z]{2,15}/gi) || [];
+  const normalized = matches.map((u) => {
+    try {
+      return new URL(u).origin;
+    } catch (e) {
+      return null;
+    }
+  }).filter(Boolean);
+  return [...new Set(normalized)];
+}
+function probeDomain(domain, timeout = 6e3) {
+  return __async(this, null, function* () {
+    const res = yield fetchWithTimeout(domain, {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": HEADERS["User-Agent"],
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      }
+    }, timeout);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const finalUrl = res.url || domain;
+    let finalOrigin = domain;
+    try {
+      finalOrigin = new URL(finalUrl).origin;
+    } catch (e) {
+    }
+    const html = yield res.text();
+    const isTamilmv = /1tamilmv|ipsLayout|ipsApp/i.test(html);
+    const discovered = extractTamilmvDomains(html);
+    if (isTamilmv) {
+      return { domain: finalOrigin, discovered };
+    }
+    if (discovered.length > 0) {
+      return { domain: null, discovered };
+    }
+    throw new Error("Response does not look like TamilMV");
+  });
+}
+function setActiveDomain(domain) {
+  MAIN_URL = domain;
+  HEADERS.Referer = `${domain}/`;
+  cachedDomain = domain;
+  cachedDomainTime = Date.now();
+}
+var DOMAINS_CONFIG_URL = "https://raw.githubusercontent.com/Abinanthankv/nuvio-providers-test/main/domains.json";
+function loadRemoteDomains() {
+  return __async(this, null, function* () {
+    try {
+      const res = yield fetchWithTimeout(DOMAINS_CONFIG_URL, { method: "GET" }, 4e3);
+      if (!res.ok)
+        return [];
+      const data = yield res.json();
+      if (Array.isArray(data.tamilmv) && data.tamilmv.length > 0) {
+        return data.tamilmv;
+      }
+    } catch (e) {
+    }
+    return [];
+  });
+}
+function getCandidateDomains() {
+  return __async(this, null, function* () {
+    const remote = yield loadRemoteDomains();
+    return [.../* @__PURE__ */ new Set([...remote, ...POTENTIAL_DOMAINS])];
   });
 }
 function getReadyDomain() {
   return __async(this, null, function* () {
-    console.log("[TamilMV] Checking domains concurrently...");
+    if (cachedDomain && Date.now() - cachedDomainTime < DOMAIN_CACHE_TTL) {
+      console.log(`[TamilMV] Using cached domain: ${cachedDomain}`);
+      return cachedDomain;
+    }
+    const candidateDomains = yield getCandidateDomains();
+    console.log(`[TamilMV] Checking ${candidateDomains.length} domains concurrently...`);
+    const tried = new Set(candidateDomains);
+    const newlyDiscovered = /* @__PURE__ */ new Set();
     const results = yield Promise.allSettled(
-      POTENTIAL_DOMAINS.map((domain) => __async(this, null, function* () {
-        yield fetchWithTimeout(domain, { method: "GET" }, 5e3);
-        return domain;
-      }))
+      candidateDomains.map((domain) => probeDomain(domain, 5e3))
     );
     for (const r of results) {
       if (r.status === "fulfilled") {
-        console.log(`[TamilMV] Found working domain: ${r.value}`);
-        return r.value;
+        if (r.value.domain) {
+          console.log(`[TamilMV] Found working domain: ${r.value.domain}`);
+          setActiveDomain(r.value.domain);
+          return r.value.domain;
+        }
+        for (const d of r.value.discovered) {
+          if (!tried.has(d))
+            newlyDiscovered.add(d);
+        }
+      }
+    }
+    if (newlyDiscovered.size > 0) {
+      const candidates = [...newlyDiscovered];
+      console.log(`[TamilMV] Probing newly discovered domains: ${candidates.join(", ")}`);
+      const extraResults = yield Promise.allSettled(
+        candidates.map((domain) => probeDomain(domain, 5e3))
+      );
+      for (const r of extraResults) {
+        if (r.status === "fulfilled" && r.value.domain) {
+          console.log(`[TamilMV] Found working discovered domain: ${r.value.domain}`);
+          setActiveDomain(r.value.domain);
+          return r.value.domain;
+        }
       }
     }
     console.log("[TamilMV] No working domain found, using default");

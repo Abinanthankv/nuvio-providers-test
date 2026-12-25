@@ -128,21 +128,6 @@ function setActiveDomain(domain) {
 
 const DOMAINS_CONFIG_URL = 'https://raw.githubusercontent.com/Abinanthankv/nuvio-providers-test/main/domains.json';
 
-function loadLocalDomains() {
-  try {
-    const fs = require('fs');
-    const path = require('path');
-    const configPath = path.resolve(__dirname, '../../../domains.json');
-    if (fs.existsSync(configPath)) {
-      const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (Array.isArray(data.tamilmv) && data.tamilmv.length > 0) {
-        return data.tamilmv;
-      }
-    }
-  } catch {}
-  return [];
-}
-
 async function loadRemoteDomains() {
   try {
     const res = await fetchWithTimeout(DOMAINS_CONFIG_URL, { method: 'GET' }, 4000);
@@ -156,9 +141,8 @@ async function loadRemoteDomains() {
 }
 
 async function getCandidateDomains() {
-  const local = loadLocalDomains();
   const remote = await loadRemoteDomains();
-  return [...new Set([...remote, ...local, ...POTENTIAL_DOMAINS])];
+  return [...new Set([...remote, ...POTENTIAL_DOMAINS])];
 }
 
 async function getReadyDomain() {
