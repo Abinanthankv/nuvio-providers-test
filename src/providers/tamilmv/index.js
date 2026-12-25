@@ -438,6 +438,38 @@ async function extractMagnetLinks(topicUrl) {
       magnets.push({ url: magnetUrl, quality, size });
     }
 
+    // Also extract direct .torrent / IPB attachment file URLs
+    const torrentLinkRegex = /<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    let tMatch;
+    while ((tMatch = torrentLinkRegex.exec(html)) !== null) {
+      const rawHref = tMatch[1].replace(/&amp;/g, '&').trim();
+      const linkText = tMatch[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      const isTorrentFile = /\.torrent(\?|$)/i.test(rawHref) || /\/attachment\.php\?id=/i.test(rawHref);
+      if (!isTorrentFile) continue;
+
+      let torrentUrl = rawHref;
+      if (torrentUrl.startsWith('//')) torrentUrl = 'https:' + torrentUrl;
+      else if (!/^https?:\/\//i.test(torrentUrl)) {
+        try {
+          torrentUrl = new URL(torrentUrl, topicUrl).href;
+        } catch {
+          continue;
+        }
+      }
+
+      const infoText = `${linkText} ${decodeURIComponent(torrentUrl)}`;
+      let quality = 'Unknown';
+      let size = 'Unknown';
+      if (/2160p|4K/i.test(infoText)) quality = '4K';
+      else if (/1080p/i.test(infoText)) quality = '1080p';
+      else if (/720p/i.test(infoText)) quality = '720p';
+      else if (/480p/i.test(infoText)) quality = '480p';
+      const sizeMatch = infoText.match(/(\d+(?:\.\d+)?)\s*(GB|MB)/i);
+      if (sizeMatch) size = sizeMatch[1] + ' ' + sizeMatch[2];
+
+      magnets.push({ url: torrentUrl, quality, size });
+    }
+
     const seen = new Set();
     const unique = magnets.filter(m => {
       const hash = m.url.match(/btih:([a-f0-9]+)/i);
@@ -447,7 +479,7 @@ async function extractMagnetLinks(topicUrl) {
       return true;
     });
 
-    console.log(`[TamilMV] Found ${unique.length} unique magnet links`);
+    console.log(`[TamilMV] Found ${unique.length} unique magnet/torrent links`);
     return unique;
   } catch (error) {
     console.error(`[TamilMV] Error extracting magnet links: ${error.message}`);
